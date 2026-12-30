@@ -386,6 +386,9 @@ type HttpClient struct {
 	// if Close, all requests will set Connection: close
 	// (no keep-alive)
 	Close bool
+
+	// this is a clone, that shares the transport with the original client
+	sharedTransport bool
 }
 
 func cloneDefaultTransport() http.RoundTripper {
@@ -414,15 +417,46 @@ func NewHttpClient(base string) (httpClient *HttpClient) {
 	return
 }
 
-// Clone an HttpClient (re-use the same http.Client but duplicate the headers)
+// Clone an HttpClient.
+//
+// The clone has its own settings and headers, so it can be used (and modified) concurrently
+// with the original. It shares the connections and the cookie jar, but the methods that need to change
+// the transport (AllowInsecure, SetTimeout, StartLogging) will first replace it with a private copy.
 func (self *HttpClient) Clone() *HttpClient {
 	clone := *self
 	clone.Headers = make(map[string]string, len(self.Headers))
 	for k, v := range self.Headers {
 		clone.Headers[k] = v
 	}
+	clone.Cookies = append([]*http.Cookie(nil), self.Cookies...)
+
+	client := *self.client
+	client.CheckRedirect = clone.checkRedirect // or it would use the settings of the original
+	clone.client = &client
+	clone.sharedTransport = true
 
 	return &clone
+}
+
+// if the transport is shared with another client, replace it with a copy that can be modified
+func (self *HttpClient) unshareTransport() {
+	if !self.sharedTransport {
+		return
+	}
+
+	switch tr := self.client.Transport.(type) {
+	case *http.Transport:
+		self.client.Transport = tr.Clone()
+
+	case *LoggingTransport:
+		ltr := *tr
+		if t, ok := ltr.t.(*http.Transport); ok {
+			ltr.t = t.Clone()
+		}
+		self.client.Transport = &ltr
+	}
+
+	self.sharedTransport = false
 }
 
 // Set Base
@@ -439,6 +473,7 @@ func (self *HttpClient) SetBase(base string) error {
 // Set Transport
 func (self *HttpClient) SetTransport(tr http.RoundTripper) {
 	self.client.Transport = tr
+	self.sharedTransport = false
 }
 
 // Get current Transport
@@ -459,6 +494,8 @@ func (self *HttpClient) GetCookieJar() http.CookieJar {
 // Allow connections via HTTPS even if something is wrong with the certificate
 // (self-signed or expired)
 func (self *HttpClient) AllowInsecure(insecure bool) {
+	self.unshareTransport()
+
 	var config *tls.Config
 	if insecure {
 		config = &tls.Config{InsecureSkipVerify: true}
@@ -473,6 +510,8 @@ func (self *HttpClient) AllowInsecure(insecure bool) {
 
 // Set connection timeout
 func (self *HttpClient) SetTimeout(t time.Duration) {
+	self.unshareTransport()
+
 	self.client.Timeout = t
 
 	if tr, ok := self.client.Transport.(*http.Transport); ok {
@@ -489,17 +528,21 @@ func (self *HttpClient) GetTimeout() time.Duration {
 
 // Enable request logging for this client
 func (self *HttpClient) StartLogging(requestBody, responseBody, timing bool) {
+	self.unshareTransport()
+
 	if ltr, ok := self.client.Transport.(*LoggingTransport); ok {
 		ltr.requestBody = requestBody
 		ltr.responseBody = responseBody
 		ltr.timing = timing
 	} else {
-		self.SetTransport(LoggedTransport(self.client.Transport, true, true, true))
+		self.SetTransport(LoggedTransport(self.client.Transport, requestBody, responseBody, timing))
 	}
 }
 
 // Disable request logging for this client
 func (self *HttpClient) StopLogging() {
+	self.unshareTransport()
+
 	if ltr, ok := self.client.Transport.(*LoggingTransport); ok {
 		self.SetTransport(ltr.t)
 	}

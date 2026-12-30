@@ -35,10 +35,10 @@ var (
 	reFieldValue = regexp.MustCompile(`(\w[\d\w-]*)(=(.*))?`) // field-name=value
 )
 
-func request(cmd *cmd.Cmd, client *httpclient.HttpClient, method, params string, print, trace bool) *httpclient.HttpResponse {
-	cmd.SetVar("body", "")
-	cmd.SetVar("status", "")
-	cmd.SetVar("error", "")
+func request(s *cmd.Session, client *httpclient.HttpClient, method, params string, print, trace bool) *httpclient.HttpResponse {
+	s.SetVar("body", "")
+	s.SetVar("status", "")
+	s.SetVar("error", "")
 
 	// [-options...] "path" {body}
 
@@ -71,7 +71,7 @@ func request(cmd *cmd.Cmd, client *httpclient.HttpClient, method, params string,
 		rtrace.Done()
 	}
 	if err == nil {
-		cmd.SetVar("status", res.Status)
+		s.SetVar("status", res.Status)
 		err = res.ResponseError()
 	}
 	if err != nil {
@@ -79,7 +79,7 @@ func request(cmd *cmd.Cmd, client *httpclient.HttpClient, method, params string,
 			fmt.Println("ERROR:", err)
 		}
 
-		cmd.SetVar("error", err)
+		s.SetVar("error", err)
 	}
 
 	body := res.Content()
@@ -101,9 +101,9 @@ func request(cmd *cmd.Cmd, client *httpclient.HttpClient, method, params string,
 	//        client.Cookies = cookies
 	//}
 
-	cmd.SetVar("body", string(body))
+	s.SetVar("body", string(body))
 	if rtrace != nil {
-		cmd.SetVar("rtrace", simplejson.MustDumpString(rtrace))
+		s.SetVar("rtrace", simplejson.MustDumpString(rtrace))
 	}
 
 	return res
@@ -168,9 +168,19 @@ func parseValue(v string) (interface{}, error) {
 	}
 }
 
+// settings are the values that can be changed by commands.
+// Commands started with "go" have their own copy.
+type settings struct {
+	client  *httpclient.HttpClient
+	logBody bool
+}
+
+func (s *settings) clone() *settings {
+	return &settings{client: s.client.Clone(), logBody: s.logBody}
+}
+
 func main() {
 	//var interrupted bool
-	var logBody bool
 	var client = httpclient.NewHttpClient("")
 
 	client.UserAgent = "httpclient/0.1"
@@ -183,10 +193,14 @@ func main() {
 
 	commander.Init(controlflow.Plugin, json.Plugin, stats.Plugin)
 
-	commander.Add(cmd.Command{
-		"base",
-		`base [url]`,
-		func(line string) (stop bool) {
+	local := cmd.NewLocal(commander, &settings{client: client}, (*settings).clone)
+
+	commander.AddSession(cmd.SessionCommand{
+		Name: "base",
+		Help: `base [url]`,
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
+
 			if line != "" {
 				val, err := url.Parse(line)
 				if err != nil {
@@ -195,23 +209,26 @@ func main() {
 				}
 
 				client.BaseURL = val
-				commander.SetPrompt(fmt.Sprintf("%v> ", client.BaseURL), 40)
-				if !commander.GetBoolVar("print") {
-					commander.SetVar("body", client.BaseURL)
+				if s.Main() {
+					commander.SetPrompt(fmt.Sprintf("%v> ", client.BaseURL), 40)
+				}
+				if !s.GetBoolVar("print") {
+					s.SetVar("body", client.BaseURL)
 					return
 				}
 			}
 
 			fmt.Println("base", client.BaseURL)
-			commander.SetVar("body", client.BaseURL)
+			s.SetVar("body", client.BaseURL)
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{
-		"insecure",
-		`insecure [true|false]`,
-		func(line string) (stop bool) {
+	commander.AddSession(cmd.SessionCommand{
+		Name: "insecure",
+		Help: `insecure [true|false]`,
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
+
 			if line != "" {
 				val, err := strconv.ParseBool(line)
 				if err != nil {
@@ -226,13 +243,14 @@ func main() {
 			fmt.Println("insecure", client.GetTransport() != nil)
 
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{
-		"timeout",
-		`timeout [duration]`,
-		func(line string) (stop bool) {
+	commander.AddSession(cmd.SessionCommand{
+		Name: "timeout",
+		Help: `timeout [duration]`,
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
+
 			if line != "" {
 				val, err := time.ParseDuration(line)
 				if err != nil {
@@ -245,17 +263,19 @@ func main() {
 
 			fmt.Println("timeout", client.GetTimeout())
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{
-		"verbose",
-		`verbose [true|false|body]`,
-		func(line string) (stop bool) {
+	commander.AddSession(cmd.SessionCommand{
+		Name: "verbose",
+		Help: `verbose [true|false|body]`,
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			settings := local.Get(s)
+			client := settings.client
+
 			if line == "body" {
-				if !logBody {
+				if !settings.logBody {
 					client.StartLogging(true, true, true)
-					logBody = true
+					settings.logBody = true
 				}
 			} else if line != "" {
 				val, err := strconv.ParseBool(line)
@@ -266,24 +286,23 @@ func main() {
 
 				client.Verbose = val
 
-				if !val && logBody {
+				if !val && settings.logBody {
 					client.StopLogging()
-					logBody = false
+					settings.logBody = false
 				}
 			}
 
 			fmt.Println("Verbose", client.Verbose)
-			if logBody {
+			if settings.logBody {
 				fmt.Println("Logging Request/Response body")
 			}
 			return
-		},
-		nil})
+		}})
 
 	commander.Add(cmd.Command{
-		"timing",
-		`timing [true|false]`,
-		func(line string) (stop bool) {
+		Name: "timing",
+		Help: `timing [true|false]`,
+		Call: func(line string) (stop bool) {
 			if line != "" {
 				val, err := strconv.ParseBool(line)
 				if err != nil {
@@ -296,26 +315,28 @@ func main() {
 
 			fmt.Println("Timing", commander.Timing)
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{
-		"agent",
-		`agent user-agent-string`,
-		func(line string) (stop bool) {
+	commander.AddSession(cmd.SessionCommand{
+		Name: "agent",
+		Help: `agent user-agent-string`,
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
+
 			if line != "" {
 				client.UserAgent = line
 			}
 
 			fmt.Println("User-Agent:", client.UserAgent)
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{
-		"header",
-		`header [name [value]]`,
-		func(line string) (stop bool) {
+	commander.AddSession(cmd.SessionCommand{
+		Name: "header",
+		Help: `header [name [value]]`,
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
+
 			if line == "" {
 				if len(client.Headers) == 0 {
 					fmt.Println("No headers")
@@ -341,74 +362,78 @@ func main() {
 					client.Headers[name] = value
 				}
 
-				if !commander.GetBoolVar("print") {
+				if !s.GetBoolVar("print") {
 					return
 				}
 			}
 
 			fmt.Printf("%v: %v\n", name, client.Headers[name])
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{"head",
-		`
+	commander.AddSession(cmd.SessionCommand{Name: "head",
+		Help: `
                 head [url-path] [short-data]
                 `,
-		func(line string) (stop bool) {
-			res := request(commander, client, "head", line, false, commander.GetBoolVar("trace"))
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
+
+			res := request(s, client, "head", line, false, s.GetBoolVar("trace"))
 			if res != nil {
 				json.PrintJson(res.Header)
 			}
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{"get",
-		`
+	commander.AddSession(cmd.SessionCommand{Name: "get",
+		Help: `
                 get [url-path] [short-data]
                 `,
-		func(line string) (stop bool) {
-			request(commander, client, "get", line, commander.GetBoolVar("print"), commander.GetBoolVar("trace"))
-			return
-		},
-		nil})
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
 
-	commander.Add(cmd.Command{"post",
-		`
+			request(s, client, "get", line, s.GetBoolVar("print"), s.GetBoolVar("trace"))
+			return
+		}})
+
+	commander.AddSession(cmd.SessionCommand{Name: "post",
+		Help: `
                 post [url-path] [short-data]
                 `,
-		func(line string) (stop bool) {
-			request(commander, client, "post", line, commander.GetBoolVar("print"), commander.GetBoolVar("trace"))
-			return
-		},
-		nil})
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
 
-	commander.Add(cmd.Command{"put",
-		`
+			request(s, client, "post", line, s.GetBoolVar("print"), s.GetBoolVar("trace"))
+			return
+		}})
+
+	commander.AddSession(cmd.SessionCommand{Name: "put",
+		Help: `
                 put [url-path] [short-data]
                 `,
-		func(line string) (stop bool) {
-			request(commander, client, "put", line, commander.GetBoolVar("print"), commander.GetBoolVar("trace"))
-			return
-		},
-		nil})
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
 
-	commander.Add(cmd.Command{"delete",
-		`
+			request(s, client, "put", line, s.GetBoolVar("print"), s.GetBoolVar("trace"))
+			return
+		}})
+
+	commander.AddSession(cmd.SessionCommand{Name: "delete",
+		Help: `
                 delete [url-path] [short-data]
                 `,
-		func(line string) (stop bool) {
-			request(commander, client, "delete", line, commander.GetBoolVar("print"), commander.GetBoolVar("trace"))
-			return
-		},
-		nil})
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
 
-	commander.Add(cmd.Command{"jwt",
-		`
+			request(s, client, "delete", line, s.GetBoolVar("print"), s.GetBoolVar("trace"))
+			return
+		}})
+
+	commander.AddSession(cmd.SessionCommand{Name: "jwt",
+		Help: `
                 jwt token
                 `,
-		func(line string) (stop bool) {
+		Call: func(s *cmd.Session, line string) (stop bool) {
 			parts := strings.Split(line, ".")
 			if len(parts) != 3 {
 				fmt.Println("not a JWT token")
@@ -419,17 +444,18 @@ func main() {
 				fmt.Println(err)
 			} else {
 				fmt.Println(string(decoded))
-				commander.SetVar("body", string(decoded))
+				s.SetVar("body", string(decoded))
 			}
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{"cookiejar",
-		`
+	commander.AddSession(cmd.SessionCommand{Name: "cookiejar",
+		Help: `
                 cookiejar [--add|--delete|--save|domain]
                 `,
-		func(line string) (stop bool) {
+		Call: func(s *cmd.Session, line string) (stop bool) {
+			client := local.Get(s).client
+
 			if line == "--add" {
 				if client.GetCookieJar() != nil {
 					fmt.Println("you already have a cookie jar")
@@ -442,7 +468,7 @@ func main() {
 				})
 				if err != nil {
 					fmt.Println("cannot create cookiejar:", err)
-					commander.SetVar("error", err)
+					s.SetVar("error", err)
 				}
 
 				client.SetCookieJar(jar)
@@ -471,7 +497,7 @@ func main() {
 				u, err := url.Parse(line)
 				if err != nil {
 					fmt.Println(err)
-					commander.SetVar("error", err)
+					s.SetVar("error", err)
 					return
 				}
 
@@ -489,14 +515,13 @@ func main() {
 			}
 
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{"serve",
-		`
+	commander.Add(cmd.Command{Name: "serve",
+		Help: `
                 serve [[host]:port] [dir]
                 `,
-		func(line string) (stop bool) {
+		Call: func(line string) (stop bool) {
 			port := ":3000"
 			dir := "."
 
@@ -522,14 +547,13 @@ func main() {
 			}
 
 			return
-		},
-		nil})
+		}})
 
-	commander.Add(cmd.Command{"uuid",
-		`
+	commander.AddSession(cmd.SessionCommand{Name: "uuid",
+		Help: `
                 uuid [1|4]
                 `,
-		func(line string) (stop bool) {
+		Call: func(s *cmd.Session, line string) (stop bool) {
 			gen := uuid.NewUUID // type 1
 			if line == "4" {    // type 4
 				gen = uuid.NewRandom
@@ -538,17 +562,16 @@ func main() {
 			uid, err := gen()
 			if err != nil {
 				fmt.Println(err)
-				commander.SetVar("error", err)
-				commander.SetVar("uuid", "")
+				s.SetVar("error", err)
+				s.SetVar("uuid", "")
 			} else {
 				fmt.Println(uid.String())
-				commander.SetVar("error", "")
-				commander.SetVar("uuid", uid.String())
+				s.SetVar("error", "")
+				s.SetVar("uuid", uid.String())
 			}
 
 			return
-		},
-		nil})
+		}})
 
 	commander.Commands["set"] = commander.Commands["var"]
 
