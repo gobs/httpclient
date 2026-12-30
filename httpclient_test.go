@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io/ioutil"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 )
@@ -277,4 +278,46 @@ func TestLogging(test *testing.T) {
 	test.Log(err, string(resp.Content()))
 
 	StopLogging()
+}
+
+func TestHostHeader(t *testing.T) {
+	var gotHost string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client := NewHttpClient(srv.URL)
+	req := client.Request("GET", "/", nil, map[string]string{"Host": "example.test"})
+	if req.Host != "example.test" {
+		t.Fatalf("request Host = %q, want %q", req.Host, "example.test")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if gotHost != "example.test" {
+		t.Fatalf("server received Host = %q, want %q", gotHost, "example.test")
+	}
+
+	client.Headers["Host"] = "default.test"
+	req = client.Request("GET", "/", nil, nil)
+	if req.Host != "default.test" {
+		t.Fatalf("request Host = %q, want %q", req.Host, "default.test")
+	}
+	req = client.Request("GET", "/", nil, map[string]string{"host": "override.test"})
+	if req.Host != "override.test" {
+		t.Fatalf("request Host = %q, want %q", req.Host, "override.test")
+	}
+
+	resp, err = client.SendRequest(Header(map[string]string{"Host": "option.test"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if gotHost != "option.test" {
+		t.Fatalf("server received Host = %q, want %q", gotHost, "option.test")
+	}
 }
