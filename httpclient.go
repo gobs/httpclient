@@ -62,6 +62,10 @@ func DisableHttp2() {
 
 	if tr, ok := DefaultTransport.(*http.Transport); ok {
 		tr.ForceAttemptHTTP2 = false
+                if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{}
+                }
+		tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	}
 }
 
