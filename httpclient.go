@@ -62,9 +62,9 @@ func DisableHttp2() {
 
 	if tr, ok := DefaultTransport.(*http.Transport); ok {
 		tr.ForceAttemptHTTP2 = false
-                if tr.TLSClientConfig == nil {
+		if tr.TLSClientConfig == nil {
 			tr.TLSClientConfig = &tls.Config{}
-                }
+		}
 		tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	}
 }
@@ -548,6 +548,24 @@ func (self *HttpClient) StopLogging() {
 	}
 }
 
+// set a request header, with special handling for Host which net/http reads from req.Host
+func setHeader(req *http.Request, k, v string) {
+	if strings.EqualFold(k, "Host") {
+		req.Host = v
+	} else {
+		req.Header.Set(k, v)
+	}
+}
+
+// delete a request header, with special handling for Host which net/http reads from req.Host
+func delHeader(req *http.Request, k string) {
+	if strings.EqualFold(k, "Host") {
+		req.Host = ""
+	} else {
+		req.Header.Del(k)
+	}
+}
+
 // add default headers plus extra headers
 func (self *HttpClient) addHeaders(req *http.Request, headers map[string]string) {
 
@@ -557,7 +575,7 @@ func (self *HttpClient) addHeaders(req *http.Request, headers map[string]string)
 
 	for k, v := range self.Headers {
 		if _, add := headers[k]; !add {
-			req.Header.Set(k, v)
+			setHeader(req, k, v)
 		}
 	}
 
@@ -566,14 +584,14 @@ func (self *HttpClient) addHeaders(req *http.Request, headers map[string]string)
 	}
 
 	for k, v := range headers {
-		if strings.ToLower(k) == "content-length" {
+		if strings.EqualFold(k, "content-length") {
 			if len, err := strconv.Atoi(v); err == nil && req.ContentLength <= 0 {
 				req.ContentLength = int64(len)
 			}
 		} else if v != "" {
-			req.Header.Set(k, v)
+			setHeader(req, k, v)
 		} else {
-			req.Header.Del(k)
+			delHeader(req, k)
 		}
 	}
 }
@@ -822,14 +840,14 @@ func ContentLength(l int64) RequestOption {
 func Header(headers map[string]string) RequestOption {
 	return func(req *http.Request) (*http.Request, error) {
 		for k, v := range headers {
-			if strings.ToLower(k) == "content-length" {
+			if strings.EqualFold(k, "content-length") {
 				if len, err := strconv.Atoi(v); err == nil && req.ContentLength <= 0 {
 					req.ContentLength = int64(len)
 				}
 			} else if v == "" {
-				req.Header.Del(k)
+				delHeader(req, k)
 			} else {
-				req.Header.Set(k, v)
+				setHeader(req, k, v)
 			}
 		}
 
